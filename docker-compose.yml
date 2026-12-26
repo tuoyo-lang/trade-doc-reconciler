@@ -1,0 +1,17 @@
+services:
+  trade-doc-reconciler:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    environment:
+      DRY_RUN_MODE: "false"
+      KILL_SWITCH_ACTIVE: "false"
+      EXECUTION_ADAPTER: "dry_run_adapter"
+      RECONCILER_DB_PATH: "/app/data/trade_doc_reconciler.db"
+    volumes:
+      - reconciler_data:/app/data
+
+volumes:
+  reconciler_data:
