@@ -1,4 +1,4 @@
-"""Enforce release version parity across pyproject.toml, API_VERSION, config, and README."""
+"""Enforce release version parity across pyproject, API_VERSION, portals, config, and README."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from portals.openwebui_pipe import PIPE_VERSION
 from trade_doc_reconciler import API_VERSION
 from trade_doc_reconciler.contracts import ReconcilerConfig
+from trade_doc_reconciler.gradio_demo import UI_VERSION
 
 
 def test_release_version_consistency() -> None:
@@ -19,4 +21,6 @@ def test_release_version_consistency() -> None:
 
     assert project_version == API_VERSION
     assert ReconcilerConfig().api_version == API_VERSION
+    assert UI_VERSION == API_VERSION
+    assert PIPE_VERSION == API_VERSION
     assert f"v{API_VERSION}" in readme_text

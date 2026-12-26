@@ -95,7 +95,7 @@ class ReconcilerConfig(StrictBaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    api_version: str = Field(default="0.1.0", min_length=3, max_length=32)
+    api_version: str = Field(default="0.2.0", min_length=3, max_length=32)
     reconciler_audience: str = Field(
         default="https://trade-doc-reconciler.local",
         min_length=8,

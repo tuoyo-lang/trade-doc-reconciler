@@ -22,19 +22,22 @@ jobs:
         run: uv python install 3.11
 
       - name: Sync frozen dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --extra ui
 
       - name: Ruff lint & Bandit security rules
-        run: uv run ruff check src benchmarks evals tests
+        run: uv run ruff check src portals benchmarks evals tests
 
       - name: Mypy strict type check
-        run: uv run mypy src benchmarks evals tests
+        run: uv run mypy src portals benchmarks evals tests
 
       - name: Run 20/20 core security & trade-doc domain benchmark
         run: uv run python -m benchmarks.benchmark_runner
 
       - name: Run 12/12 extended messy trade-doc eval suite
         run: uv run python -m evals.run_tradedoc_suite
+
+      - name: Smoke test Gradio Blocks UI construction
+        run: uv run python -c "from trade_doc_reconciler.gradio_demo import build_gradio_app; build_gradio_app(); print('GRADIO_UI_OK')"
 
       - name: Run pytest & Hypothesis fuzzing
         run: uv run pytest -v
@@ -62,7 +65,7 @@ jobs:
             if curl -fsS -o /tmp/health.json http://127.0.0.1:8000/health; then
               cat /tmp/health.json
               grep -q '"status":"ok"' /tmp/health.json
-              grep -q '"version":"0.1.0"' /tmp/health.json
+              grep -q '"version":"0.2.0"' /tmp/health.json
               grep -q '"hmac_keyed_audit":true' /tmp/health.json
               grep -q '"execution_adapter":"dry_run_adapter"' /tmp/health.json
               docker rm -f tradedoc-smoke

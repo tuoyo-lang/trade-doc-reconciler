@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "trade-doc-reconciler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-trust 3-way trade document reconciliation agent consuming MCP Gateway and EvalOps Router contracts."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,11 @@ dependencies = [
     "pydantic>=2.14.0,<3.0.0",
     "pyyaml>=6.0.2,<7.0.0",
     "uvicorn>=0.34.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+ui = [
+    "gradio>=5.0.0,<7.0.0",
 ]
 
 [dependency-groups]
