@@ -4,6 +4,12 @@
 
 A zero-trust 3-way trade document reconciliation agent (Purchase Order vs. Commercial Invoice vs. 1+ Bills of Lading) built in strict Python (`Pydantic v2.14+`, `FastAPI`, `mypy --strict`, `uv`, Docker). Completes the Platform-to-Domain trilogy by routing destructive ERP/dispute tool actions through [`mcp-zero-trust-gateway`](https://github.com/tuoyo-lang/mcp-zero-trust-gateway) and emitting OpenTelemetry GenAI `TelemetrySpan` contracts consumed by [`agent-evalops-router`](https://github.com/tuoyo-lang/agent-evalops-router).
 
+## Live Demo (Render Sandbox)
+
+- **Interactive Gradio Portal (Zero-Click Sandbox Auth):** https://trade-doc-reconciler-portal.onrender.com
+- **Governance API (`/health` & `/audit/anchor`):** https://trade-doc-reconciler-api.onrender.com/health
+- **Note:** Hosted on Render Free tier (`dry_run_adapter` locked); if idle for 15+ minutes, allow ~45–60s for cold start on the first request.
+
 ## Architecture & Security Controls
 
 - **Strict Decimal 3-Way Engine (`contracts.py` & `reconciler.py`):** Exact `Decimal` arithmetic across line items, split Bills of Lading, partial shipments vs. overshipments, Incoterms 2020 (`FOB`/`EXW`/`FCA` vs. `CIF` freight/insurance rules), Letter of Credit expiry dates, pinned cross-currency FX conversion, HS codes, UOMs, and container/seal numbers.
