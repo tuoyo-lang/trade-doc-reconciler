@@ -1,4 +1,4 @@
-"""Boundary, construction, and slash-command tests for Gradio and Open WebUI portals."""
+"""Boundary, sandbox auth, Render blueprint, and portal tests."""
 
 from __future__ import annotations
 
@@ -8,10 +8,16 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from portals.openwebui_pipe import PIPE_VERSION, Pipe
 from trade_doc_reconciler import API_VERSION
-from trade_doc_reconciler.gradio_demo import build_gradio_app
+from trade_doc_reconciler.gradio_demo import (
+    _randomize_packet_ids,
+    _resolve_bearer_token,
+    _resolve_server_binding,
+    build_gradio_app,
+)
 from trade_doc_reconciler.portal_presets import PortalAPIClient, build_demo_presets
 
 FORBIDDEN_PORTAL_IMPORTS: frozenset[str] = frozenset(
@@ -57,6 +63,66 @@ def test_build_gradio_app_smoke() -> None:
     assert f"v{API_VERSION}" in str(getattr(demo, "title", ""))
 
 
+def test_sandbox_jwt_fallback_override_and_zero_html_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify server-side sandbox JWTs work on blank input and never enter UI config."""
+    op_secret = "sandbox-op-jwt-never-expose-in-dom"
+    mgr_secret = "sandbox-approver-jwt-never-expose-in-dom"
+    monkeypatch.setenv("SANDBOX_OPERATOR_JWT", op_secret)
+    monkeypatch.setenv("SANDBOX_APPROVER_JWT", mgr_secret)
+
+    assert _resolve_bearer_token("", "SANDBOX_OPERATOR_JWT") == op_secret
+    assert _resolve_bearer_token("   ", "SANDBOX_APPROVER_JWT") == mgr_secret
+    assert _resolve_bearer_token("custom-caller-jwt", "SANDBOX_OPERATOR_JWT") == (
+        "custom-caller-jwt"
+    )
+
+    demo = build_gradio_app(default_api_url="https://api.example.test")
+    config_obj: Any = (
+        demo.get_config_file()
+        if hasattr(demo, "get_config_file")
+        else getattr(demo, "config", {})
+    )
+    assert isinstance(config_obj, dict) and config_obj
+    serialized = json.dumps(config_obj)
+    assert op_secret not in serialized
+    assert mgr_secret not in serialized
+    assert "Sandbox Auth Mode" in serialized
+
+
+def test_randomize_packet_ids_preserves_three_way_links() -> None:
+    """Verify ID randomization updates PO/Invoice/BL links cohesively and uniquely."""
+    split_packet = build_demo_presets()["Split Bills of Lading (12 MT + 8 MT)"]
+    raw = json.dumps(split_packet)
+    out1 = json.loads(_randomize_packet_ids(raw))
+    out2 = json.loads(_randomize_packet_ids(raw))
+
+    assert out1["run_id"] != split_packet["run_id"]
+    assert out1["run_id"] != out2["run_id"]
+    po_num = out1["purchase_order"]["po_number"]
+    assert out1["commercial_invoice"]["po_number"] == po_num
+    assert out1["commercial_invoice"]["invoice_number"].startswith("INV-DEMO-")
+    assert len(out1["bills_of_lading"]) == 2
+    assert all(bl["po_number"] == po_num for bl in out1["bills_of_lading"])
+    assert out1["bills_of_lading"][0]["bl_number"] != out1["bills_of_lading"][1]["bl_number"]
+
+
+def test_resolve_server_binding_respects_render_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Render injected PORT takes precedence over GRADIO_SERVER_PORT."""
+    monkeypatch.delenv("GRADIO_SERVER_NAME", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("GRADIO_SERVER_PORT", raising=False)
+    assert _resolve_server_binding() == ("127.0.0.1", 7860)
+
+    monkeypatch.setenv("GRADIO_SERVER_NAME", "192.0.2.10")
+    monkeypatch.setenv("GRADIO_SERVER_PORT", "7861")
+    monkeypatch.setenv("PORT", "10000")
+    assert _resolve_server_binding() == ("192.0.2.10", 10000)
+
+
 def test_portal_api_client_forwards_bearer_token() -> None:
     """Verify PortalAPIClient sends Bearer JWT and parses /reconcile responses."""
     seen: dict[str, Any] = {}
@@ -76,6 +142,49 @@ def test_portal_api_client_forwards_bearer_token() -> None:
     assert body["report"]["matched"] is True
     assert seen["path"] == "/reconcile"
     assert seen["auth"] == "Bearer op-jwt-token"
+
+
+def test_portal_api_client_handles_cold_start_http_error() -> None:
+    """Verify connection/timeout failures return clean HTTP 503 with cold-start hint."""
+
+    def _fail_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("simulated Render cold start", request=request)
+
+    client = PortalAPIClient(
+        base_url="https://reconciler.test",
+        transport=httpx.MockTransport(_fail_handler),
+    )
+    code, body = client.get_health()
+    assert code == 503
+    assert "cold start" in str(body.get("detail", "")).lower()
+
+
+def test_render_blueprint_enforces_secret_isolation_and_dry_run() -> None:
+    """Verify render.yaml isolates signing secrets to API and locks dry_run_adapter."""
+    blueprint = Path("render.yaml").read_text(encoding="utf-8")
+    api_marker = "name: trade-doc-reconciler-api"
+    portal_marker = "name: trade-doc-reconciler-portal"
+    assert api_marker in blueprint
+    assert portal_marker in blueprint
+
+    api_section, portal_section = blueprint.split(portal_marker, maxsplit=1)
+    assert "RECONCILER_JWT_SECRET" in api_section
+    assert "AUDIT_HMAC_KEY" in api_section
+    assert "value: dry_run_adapter" in api_section
+    assert "SANDBOX_OPERATOR_JWT" not in api_section
+    assert "SANDBOX_APPROVER_JWT" not in api_section
+
+    assert "dockerfilePath: ./Dockerfile.portal" in portal_section
+    assert "SANDBOX_OPERATOR_JWT" in portal_section
+    assert "SANDBOX_APPROVER_JWT" in portal_section
+    assert "PORTAL_API_TIMEOUT_SECONDS" in portal_section
+    assert "RECONCILER_JWT_SECRET" not in portal_section
+    assert "AUDIT_HMAC_KEY" not in portal_section
+
+    for dockerfile_name in ("Dockerfile", "Dockerfile.portal"):
+        df_text = Path(dockerfile_name).read_text(encoding="utf-8")
+        assert "USER appuser" in df_text
+        assert "exec uv run --no-sync" in df_text
 
 
 def test_openwebui_pipe_slash_commands_and_role_separation() -> None:

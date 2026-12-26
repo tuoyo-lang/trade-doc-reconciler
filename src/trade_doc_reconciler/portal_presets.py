@@ -259,22 +259,33 @@ class PortalAPIClient:
         bearer_token: str | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        with httpx.Client(
-            base_url=self.base_url,
-            timeout=self.timeout_seconds,
-            transport=self._transport,
-        ) as client:
-            resp = client.request(
-                method,
-                path,
-                headers=self._headers(bearer_token),
-                json=json_body,
+        try:
+            with httpx.Client(
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+                transport=self._transport,
+            ) as client:
+                resp = client.request(
+                    method,
+                    path,
+                    headers=self._headers(bearer_token),
+                    json=json_body,
+                )
+                try:
+                    body: dict[str, Any] = resp.json()
+                except ValueError:
+                    body = {"detail": resp.text}
+                return resp.status_code, body
+        except httpx.HTTPError as exc:
+            return (
+                503,
+                {
+                    "detail": (
+                        "Governance API unreachable (if hosted on Render Free tier, "
+                        f"wait ~45s for cold start and retry): {exc}"
+                    )
+                },
             )
-            try:
-                body: dict[str, Any] = resp.json()
-            except ValueError:
-                body = {"detail": resp.text}
-            return resp.status_code, body
 
     def get_health(self) -> tuple[int, dict[str, Any]]:
         return self._request("GET", "/health")

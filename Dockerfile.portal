@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.7.12 /uv /uvx /bin/
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock README.md ./
+COPY src ./src
+
+RUN uv sync --frozen --no-dev --extra ui \
+    && useradd --create-home --shell /bin/bash appuser \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+ENV GRADIO_SERVER_NAME=0.0.0.0
+ENV PORTAL_API_TIMEOUT_SECONDS=75
+
+EXPOSE 7860
+
+CMD ["sh", "-c", "exec uv run --no-sync python -m trade_doc_reconciler.gradio_demo"]

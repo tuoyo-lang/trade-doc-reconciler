@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: trade-doc-reconciler-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    # Upgrade path for paid 14-day B2B Shadow Pilots:
+    # 1) Change `plan: free` to `plan: starter`
+    # 2) Uncomment the 1 GB persistent disk below:
+    # disk:
+    #   name: trade-doc-reconciler-data
+    #   mountPath: /app/data
+    #   sizeGB: 1
+    envVars:
+      - key: RECONCILER_JWT_SECRET
+        sync: false
+      - key: AUDIT_HMAC_KEY
+        generateValue: true
+      - key: DRY_RUN_MODE
+        value: "false"
+      - key: KILL_SWITCH_ACTIVE
+        value: "false"
+      - key: EXECUTION_ADAPTER
+        value: dry_run_adapter
+      - key: RECONCILER_DB_PATH
+        value: /app/data/trade_doc_reconciler.db
+
+  - type: web
+    name: trade-doc-reconciler-portal
+    runtime: docker
+    dockerfilePath: ./Dockerfile.portal
+    dockerContext: .
+    plan: free
+    region: frankfurt
+    healthCheckPath: /
+    # Upgrade path for always-on demos: change `plan: free` to `plan: starter`
+    envVars:
+      - key: RECONCILER_API_URL
+        value: https://trade-doc-reconciler-api.onrender.com
+      - key: PORTAL_API_TIMEOUT_SECONDS
+        value: "75"
+      - key: GRADIO_SERVER_NAME
+        value: 0.0.0.0
+      - key: SANDBOX_OPERATOR_JWT
+        sync: false
+      - key: SANDBOX_APPROVER_JWT
+        sync: false

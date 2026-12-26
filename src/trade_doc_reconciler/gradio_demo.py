@@ -1,7 +1,9 @@
 """Thin, import-safe Gradio Blocks client portal for trade-doc-reconciler.
 
 Talks exclusively to the Bearer-authenticated FastAPI Governance API with zero
-gatekeeper bypasses. Lazy-imports gradio so importing helpers triggers zero side effects.
+gatekeeper bypasses. Supports optional server-side sandbox JWT env fallbacks
+(SANDBOX_OPERATOR_JWT / SANDBOX_APPROVER_JWT) so public Render demos stay
+one-click without exposing raw tokens in browser HTML.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import importlib
 import json
 import logging
 import os
+import secrets
 from typing import Any
 
 from trade_doc_reconciler import API_VERSION
@@ -19,9 +22,72 @@ logger = logging.getLogger(__name__)
 UI_VERSION = API_VERSION
 
 
+def _resolve_bearer_token(explicit_token: str, fallback_env: str) -> str:
+    """Prefer caller-supplied JWT; fall back to server-side sandbox env var only."""
+    cleaned = explicit_token.strip()
+    if cleaned:
+        return cleaned
+    return os.getenv(fallback_env, "").strip()
+
+
+def _resolve_timeout_seconds() -> float:
+    raw = os.getenv("PORTAL_API_TIMEOUT_SECONDS", "15.0").strip()
+    try:
+        parsed = float(raw)
+        return parsed if parsed > 0 else 15.0
+    except ValueError:
+        return 15.0
+
+
+def _sandbox_tokens_configured() -> bool:
+    return bool(
+        os.getenv("SANDBOX_OPERATOR_JWT", "").strip()
+        and os.getenv("SANDBOX_APPROVER_JWT", "").strip()
+    )
+
+
+def _resolve_server_binding() -> tuple[str, int]:
+    host = os.getenv("GRADIO_SERVER_NAME", "127.0.0.1").strip() or "127.0.0.1"
+    raw_port = (os.getenv("PORT") or os.getenv("GRADIO_SERVER_PORT") or "7860").strip()
+    return host, int(raw_port)
+
+
 def _load_preset_json(preset_name: str) -> str:
     presets = build_demo_presets()
     packet = presets.get(preset_name, next(iter(presets.values())))
+    return json.dumps(packet, indent=2)
+
+
+def _randomize_packet_ids(packet_json: str) -> str:
+    """Assign fresh run/PO/invoice/BL IDs so consecutive sandbox visitors match cleanly."""
+    try:
+        packet = json.loads(packet_json)
+        if not isinstance(packet, dict):
+            return packet_json
+    except ValueError:
+        return packet_json
+
+    suffix = secrets.token_hex(3).upper()
+    base_run = str(packet.get("run_id", "demo_run")).split("_S")[0]
+    packet["run_id"] = f"{base_run}_S{suffix}"
+
+    new_po = f"PO-DEMO-{suffix}"
+    po = packet.get("purchase_order")
+    if isinstance(po, dict):
+        po["po_number"] = new_po
+
+    inv = packet.get("commercial_invoice")
+    if isinstance(inv, dict):
+        inv["invoice_number"] = f"INV-DEMO-{suffix}"
+        inv["po_number"] = new_po
+
+    bls = packet.get("bills_of_lading")
+    if isinstance(bls, list):
+        for idx, bl in enumerate(bls, start=1):
+            if isinstance(bl, dict):
+                bl["po_number"] = new_po
+                bl["bl_number"] = f"BL-DEMO-{suffix}-{idx}"
+
     return json.dumps(packet, indent=2)
 
 
@@ -42,8 +108,12 @@ def _run_reconcile(
         err = json.dumps({"error": f"Invalid JSON payload: {exc}"}, indent=2)
         return ("INVALID_JSON", "", "", "", "", err, "{}")
 
-    client = PortalAPIClient(base_url=api_base_url)
-    code, data = client.reconcile(bearer_token=operator_token, packet=packet)
+    token = _resolve_bearer_token(operator_token, "SANDBOX_OPERATOR_JWT")
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
+    code, data = client.reconcile(bearer_token=token, packet=packet)
     if code != 200 or "report" not in data:
         return (
             f"HTTP_{code}",
@@ -96,9 +166,13 @@ def _run_action(
     if checkpoint_id.strip():
         payload["checkpoint_id"] = checkpoint_id.strip()
 
-    client = PortalAPIClient(base_url=api_base_url)
+    token = _resolve_bearer_token(operator_token, "SANDBOX_OPERATOR_JWT")
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
     code, data = client.submit_action(
-        bearer_token=operator_token,
+        bearer_token=token,
         action_type=action_type,
         payload=payload,
     )
@@ -115,9 +189,13 @@ def _run_hitl_resolve(
 ) -> str:
     if not checkpoint_id.strip():
         return json.dumps({"error": "checkpoint_id is required."}, indent=2)
-    client = PortalAPIClient(base_url=api_base_url)
+    token = _resolve_bearer_token(approver_token, "SANDBOX_APPROVER_JWT")
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
     code, data = client.resolve_hitl(
-        bearer_token=approver_token,
+        bearer_token=token,
         checkpoint_id=checkpoint_id.strip(),
         approve=(decision == "Approve"),
         review_note=review_note.strip(),
@@ -126,19 +204,29 @@ def _run_hitl_resolve(
 
 
 def _run_kpis(api_base_url: str, operator_token: str) -> str:
-    client = PortalAPIClient(base_url=api_base_url)
-    code, data = client.get_metrics_summary(bearer_token=operator_token)
+    token = _resolve_bearer_token(operator_token, "SANDBOX_OPERATOR_JWT")
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
+    code, data = client.get_metrics_summary(bearer_token=token)
     return _format_response(code, data)
 
 
 def _run_anchor(api_base_url: str) -> str:
-    client = PortalAPIClient(base_url=api_base_url)
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
     code, data = client.get_audit_anchor()
     return _format_response(code, data)
 
 
 def _run_health(api_base_url: str) -> str:
-    client = PortalAPIClient(base_url=api_base_url)
+    client = PortalAPIClient(
+        base_url=api_base_url,
+        timeout_seconds=_resolve_timeout_seconds(),
+    )
     code, data = client.get_health()
     return _format_response(code, data)
 
@@ -157,24 +245,31 @@ def build_gradio_app(default_api_url: str | None = None) -> Any:
     presets = build_demo_presets()
     preset_names = list(presets.keys())
     initial_packet = json.dumps(presets[preset_names[0]], indent=2)
+    sandbox_banner = (
+        "**Sandbox Auth Mode:** Active (leave JWT boxes blank to use server-side "
+        "sandbox roles, or paste a custom JWT to test RBAC overrides)."
+        if _sandbox_tokens_configured()
+        else "**Auth Mode:** Manual JWT (paste scoped Operator & Approver JWTs below)."
+    )
 
     with gr.Blocks(title=f"trade-doc-reconciler v{UI_VERSION}") as demo:
         gr.Markdown(
             f"# trade-doc-reconciler v{UI_VERSION} — Zero-Trust 3-Way Match Portal\n"
             "Stateless client portal talking strictly to the JWT-authenticated Governance API "
-            "(Shadow-Pilot `dry_run_adapter` safe)."
+            "(Shadow-Pilot `dry_run_adapter` safe).\n\n"
+            f"{sandbox_banner}"
         )
         with gr.Row():
             api_base_input = gr.Textbox(label="Governance API Base URL", value=api_url)
             operator_jwt = gr.Textbox(
-                label="Operator Bearer JWT",
+                label="Operator Bearer JWT (optional in Sandbox Mode)",
                 type="password",
-                placeholder="Paste scoped operator JWT (tradedoc:reconcile/post_erp/dispute)",
+                placeholder="Leave blank for server-side sandbox operator, or paste custom JWT",
             )
             approver_jwt = gr.Textbox(
-                label="Approver Bearer JWT",
+                label="Approver Bearer JWT (optional in Sandbox Mode)",
                 type="password",
-                placeholder="Paste approver/admin JWT for HITL resolution",
+                placeholder="Leave blank for server-side sandbox approver, or paste custom JWT",
             )
 
         with gr.Tabs():
@@ -185,6 +280,7 @@ def build_gradio_app(default_api_url: str | None = None) -> Any:
                         value=preset_names[0],
                         label="Demo Scenario Preset",
                     )
+                    randomize_btn = gr.Button("Randomize Demo IDs")
                     reconcile_btn = gr.Button("Run 3-Way Match", variant="primary")
                 packet_editor = gr.Code(
                     value=initial_packet,
@@ -252,6 +348,11 @@ def build_gradio_app(default_api_url: str | None = None) -> Any:
             inputs=[preset_dropdown],
             outputs=[packet_editor],
         )
+        randomize_btn.click(
+            fn=_randomize_packet_ids,
+            inputs=[packet_editor],
+            outputs=[packet_editor],
+        )
         reconcile_btn.click(
             fn=_run_reconcile,
             inputs=[api_base_input, operator_jwt, packet_editor],
@@ -313,8 +414,8 @@ def build_gradio_app(default_api_url: str | None = None) -> Any:
 
 def main() -> None:
     app = build_gradio_app()
-    port = int(os.getenv("GRADIO_SERVER_PORT", "7860"))
-    app.launch(server_name="127.0.0.1", server_port=port)
+    host, port = _resolve_server_binding()
+    app.launch(server_name=host, server_port=port)
 
 
 if __name__ == "__main__":

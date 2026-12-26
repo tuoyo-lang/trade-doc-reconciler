@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-PIPE_VERSION = "0.2.0"
+PIPE_VERSION = "0.3.0"
 
 
 def _preset_packets() -> dict[str, dict[str, Any]]:
